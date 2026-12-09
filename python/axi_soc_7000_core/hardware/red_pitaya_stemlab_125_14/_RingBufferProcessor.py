@@ -56,8 +56,8 @@ class RingBufferProcessor(pr.DataReceiver):
         self.add(pr.LocalVariable(
             name        = 'WaveformData',
             description = 'Data Frame Container',
-            typeStr     = 'Int16[np]',
-            value       = np.zeros(shape=self._maxSize, dtype=np.int16, order='C'),
+            typeStr     = 'UInt16[np]',
+            value       = np.zeros(shape=self._maxSize, dtype=np.uint16, order='C'),
             hidden      = True,
             groups      = guiGroups,
         ))
