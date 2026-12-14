@@ -1,28 +1,40 @@
 #!/bin/bash
 
 function show_help {
-   echo "USAGE: $0 -p PATH -n NAME -h HWTYPE -x XSA [-l LANES] [-d DESTS] [-t TXCNT] [-r RXCNT] [-s BUFFSZ] [-c]"
-   echo " -p PATH      - Path to the build dir (required)"
-   echo " -n NAME      - Target name (required)"
-   echo " -h HWTYPE    - Hardware type, must match directory name in axi-soc-ultra-plus-core/hardware (required)"
-   echo " -x XSA       - Path to the XSA file (required)"
-   echo " -T top       - Path to the firmware/ directory. This is usually just above the build/ directory (required)"
-   echo " -l LANES     - Num DMA lanes"
-   echo " -d DESTS     - Num dests"
-   echo " -t TXCNT     - Num TX buffers"
-   echo " -r RXCNT     - Num RX buffers"
-   echo " -s BUFFSZ    - DMA buffer size"
-   echo " -c           - Force reconfigure if the project has already been configured"
-   echo " -f           - Set 'true' if ramdisk should be used, otherwise set 'false'"
+   echo "USAGE: $0 -p PATH -n NAME -h HWTYPE -x XSA -T PATH [-l LANES] [-d DESTS] [-t TXCNT] [-r RXCNT] [-s BUFFSZ] [-f true|false] [-i IMAGE] [-e] [-c]"
+   echo ""
+   echo "Required:"
+   echo " -p PATH      - Path to the build dir"
+   echo " -n NAME      - Target name"
+   echo " -h HWTYPE    - Hardware type, must match a directory name in axi-soc-7000-core/hardware"
+   echo " -x XSA       - Path to the XSA file"
+   echo " -T PATH      - Path to the firmware/ directory"
+   echo ""
+   echo "Optional:"
+   echo " -l LANES     - Number of DMA lanes"
+   echo " -d DESTS     - Number of DEST per lane"
+   echo " -t TXCNT     - Number of DMA TX buffers"
+   echo " -r RXCNT     - Number of DMA RX buffers"
+   echo " -s BUFFSZ    - DMA buffer size in bytes"
+   echo " -f true|false - Use ramdisk (Default: true)"
+   echo " -i IMAGE     - Name of the target image (Default: petalinux-image-minimal)"
+   echo " -e           - Activate Yocto environment and drop into a shell"
+   echo " -c           - Force reconfigure"
    echo " -H           - Show this help text"
    exit 1
 }
 
+##############################################################################
+# Assign variable defaults
+##############################################################################
+
 # Use ramdisk by default
 fsRamdisk=true # true for ramdisk, false for root on SD-card
-
 doConfigure=0
-while getopts p:n:h:x:l:d:t:r:s:f:cHT: flag
+image=petalinux-image-minimal
+activateEnv=0
+
+while getopts p:n:h:x:l:d:t:r:s:f:i:ceHT: flag
 do
     case "${flag}" in
         p) path=${OPTARG};;
@@ -35,15 +47,32 @@ do
         r) dmaRxBuffCount=${OPTARG};;
         s) dmaBuffSize=${OPTARG};;
         f) fsRamdisk=${OPTARG};;
+        i) image=${OPTARG};;
         c) doConfigure=1;;
+        e) activateEnv=1;;
         T) projTop=${OPTARG};;
         H) show_help;;
     esac
 done
 
-if [ -z "$name" ] || [ -z "$path" ] || [ -z "$hwType" ] || [ -z "$xsa" ] || [ -z "$projTop" ]
+##############################################################################
+# Validate required parameters
+##############################################################################
+
+if [ -z "$name" ] || [ -z "$path" ] || [ -z "$hwType" ] || \
+   [ -z "$xsa" ] || [ -z "$projTop" ]
 then
    echo "Missing required parameter"
+   show_help
+fi
+
+if [[ "$fsRamdisk" != true && "$fsRamdisk" != false ]]; then
+   echo "Invalid -f value '$fsRamdisk' (expected true or false)"
+   show_help
+fi
+
+if [ -z "$image" ]; then
+   echo "Invalid image name"
    show_help
 fi
 
@@ -51,21 +80,29 @@ fi
 # Generate commonly used local variables
 ##############################################################################
 
-Name=$name # unmodified copy
-name="${name,,}" # lower case to prevent [uppercase-pn] warning
-axi_soc_7000_core=$(dirname $(readlink -f $0))
-aes_stream_drivers=$(realpath $axi_soc_7000_core/../aes-stream-drivers)
-hwDir=$axi_soc_7000_core/hardware/$hwType
-imageDump=${xsa%.*}.linux.tar.gz
-proj_dir=$(realpath "$path/$Name")
-image_dir="$proj_dir/build/tmp/deploy/images/zynq-user"
-rootfsDump=${xsa%.*}.rootfs.tar.gz # Dump rootfs, used for root on SD-card
-bitstream7Series=${xsa%.*}.bin # Bitstream in format for 7Series Zynq
+Name=$name
+name="${name,,}"
+
+path=$(realpath -m "$path")
+projTop=$(realpath "$projTop")
+xsa=$(realpath "$xsa")
+
+axi_soc_7000_core=$(dirname "$(readlink -f "$0")")
+aes_stream_drivers=$(realpath "$axi_soc_7000_core/../aes-stream-drivers")
+
+hwDir="$axi_soc_7000_core/hardware/$hwType"
+
+imageDump="${xsa%.*}.linux.tar.gz"
+proj_dir="$path/$Name"
+
+rootfsDump="${xsa%.*}.rootfs.tar.gz"
+bitstream7Series="${xsa%.*}.bin"
 
 ##############################################################################
 # Check total buffer size
 ##############################################################################
 
+# TODO: Revise if 1.5 GB buffer size is realistic on 7 series architecture
 TOTAL_BUFFER_SIZE=$(( (dmaTxBuffCount + dmaRxBuffCount) * dmaBuffSize ))
 MAX_BUFFER_SIZE=$((0x60000000)) # 1.5 GB (1610612736 bytes)
 if (( TOTAL_BUFFER_SIZE > MAX_BUFFER_SIZE )); then
@@ -135,16 +172,18 @@ fi
 # Print these variables to help with debugging
 ##############################################################################
 
-echo "Build Output Path: $path";
-echo "Project Name: $Name";
-echo "Hardware Type: $hwType";
-echo "XSA File Path: $xsa";
-echo "Image File Path: $imageDump";
-echo "Number of DMA lanes: $numLane";
-echo "Number of DEST per lane: $numDest";
-echo "Number of DMA TX Buffers: $dmaTxBuffCount";
-echo "Number of DMA RX Buffers: $dmaRxBuffCount";
-echo "DMA Buffer Size: $dmaBuffSize Bytes";
+echo "Build Output Path: $path"
+echo "Project Name: $Name"
+echo "Hardware Type: $hwType"
+echo "XSA File Path: $xsa"
+echo "Image File: $image"
+echo "Image File Path: $imageDump"
+echo "Number of DMA lanes: $numLane"
+echo "Number of DEST per lane: $numDest"
+echo "Number of DMA TX Buffers: $dmaTxBuffCount"
+echo "Number of DMA RX Buffers: $dmaRxBuffCount"
+echo "DMA Buffer Size: $dmaBuffSize Bytes"
+echo "Ramdisk: $fsRamdisk"
 echo "$axi_soc_7000_core"
 echo "$aes_stream_drivers"
 
@@ -183,8 +222,9 @@ then
 fi
 
 # Configure if we haven't already, or start from scratch
-if [ ! -d $proj_dir ] || [ $doConfigure -eq 1 ]
-then
+# Not putting the then on the same line as the if statement here for some
+# reason confuses treesitter syntax highlighting...
+if [ ! -d $proj_dir ] || [ $doConfigure -eq 1 ]; then
 
    # Remove older build and start from clean state
    if [ -d $proj_dir ]
@@ -194,15 +234,15 @@ then
    fi
 
    # Create the project
-   mkdir $proj_dir && cd $proj_dir
-   yes y | repo init -u https://github.com/Xilinx/yocto-manifests.git -b rel-v2026.1
-   repo sync
+   mkdir -p "$proj_dir" && cd "$proj_dir" || die "Failed to create project directory"
+   yes y | repo init -u https://github.com/Xilinx/yocto-manifests.git -b rel-v2026.1 || die "repo init failed"
+   repo sync || die "repo sync failed"
 
    # Write out a build stamp with the XSA path
    echo "$(readlink -f "$xsa")" > $proj_dir/.build_stamp
 
    # Xilinx environment specific Yocto setup and automation scripts
-   BDIR=build source setupsdk > /dev/null
+   BDIR=build source setupsdk > /dev/null || die "Failed to initialize Yocto environment"
 
    ##############################################################################
    # Importing Hardware Configuration
@@ -215,8 +255,8 @@ then
    # Create the conf/machine/zynq-user.conf
    mkdir $proj_dir/sources/meta-user/conf/machine
    cp -rfL $axi_soc_7000_core/shared/Yocto/zynq-user.conf $proj_dir/sources/meta-user/conf/machine/zynq-user.conf
-   cat $hwDir/Yocto/zynq-user.conf                           >> $proj_dir/sources/meta-user/conf/machine/zynq-user.conf
-   echo "HDF_PATH = \"$xsa\""                                >> $proj_dir/sources/meta-user/conf/machine/zynq-user.conf
+   cat $hwDir/Yocto/zynq-user.conf                     >> $proj_dir/sources/meta-user/conf/machine/zynq-user.conf
+   echo "HDF_PATH = \"$xsa\""                          >> $proj_dir/sources/meta-user/conf/machine/zynq-user.conf
 
    # Set the machine & hostname in conf/local.conf
    sed -i "/MACHINE ??=/c\MACHINE ??= \"zynq-user\""   $proj_dir/build/conf/local.conf
@@ -233,7 +273,7 @@ then
    # (except for the first time).
    sstate_dir="$path/sstate-cache"
    sed -i "/^#SSTATE_DIR ?= /c\SSTATE_DIR ?= \"$sstate_dir\"" $proj_dir/build/conf/local.conf
-   # To the same for downloads directory
+   # Do the same for downloads directory
    dl_dir="$path/downloads"
    sed -i "/^#DL_DIR ?= /c\DL_DIR ?= \"$dl_dir\"" $proj_dir/build/conf/local.conf
 
@@ -282,7 +322,7 @@ then
 
    # Install common debugging tools
    echo "IMAGE_INSTALL:append = \" valgrind perf\"" >> $proj_dir/sources/meta-user/conf/layer.conf
-   # Consider excluding those if image is too large...
+   # TODO: Consider excluding those if image becomes too large...
    echo "EXTRA_IMAGE_FEATURES += \"tools-debug\"" >> $proj_dir/sources/meta-user/conf/layer.conf
 
    ##############################################################################
@@ -296,7 +336,7 @@ then
          if [ -d "$d" ]
          then
             echo "Adding layer $d"
-            bitbake-layers add-layer "$d"
+            bitbake-layers add-layer "$d" || die "Failed to add layer $d"
          fi
       done
    fi
@@ -312,7 +352,7 @@ then
          if [ -d "$d" ]
          then
             echo "Adding layer $d"
-            bitbake-layers add-layer "$d"
+            bitbake-layers add-layer "$d" || die "Failed to add layer $d"
          fi
       done
    fi
@@ -327,25 +367,46 @@ then
    fi
 else
    # cd to project dir in preparation for build
-   cd $proj_dir
+   cd "$proj_dir" || die "Failed to enter project directory"
 
    # Xilinx environment specific Yocto setup and automation scripts
-   BDIR=build source setupsdk > /dev/null
+   BDIR=build source setupsdk > /dev/null || die "Failed to initialize Yocto environment"
+fi
+
+##############################################################################
+# Activate the environment instead of building, if -e was requested
+##############################################################################
+
+if [ "$activateEnv" -eq 1 ]
+then
+   cd "$proj_dir/build" || die "Failed to enter build directory"
+   echo "Yocto environment active in $proj_dir/build. Type 'exit' to return."
+   exec "${SHELL:-bash}" -i
 fi
 
 ##############################################################################
 # Build Everything!
 ##############################################################################
 
-bitbake petalinux-image-minimal || die "bitbake petalinux-image-minimal returned non-zero. Aborting."
+bitbake "${image}" || die "bitbake ${image} returned non-zero. Aborting."
 
-# Resolve deploy directory: honour BitBake's TMPDIR override if set
-deploy_dir="${TMPDIR:-$proj_dir/build/tmp}/deploy/images/zynq-user"
+# Resolve the deploy directory from BitBake itself (local.conf may override
+# TMPDIR / DEPLOY_DIR_IMAGE). Do NOT use the shell environment's TMPDIR —
+# that is the generic POSIX temp-dir variable (commonly exported by CI and
+# tooling) and is unrelated to BitBake's TMPDIR.
+deploy_dir=$(bitbake-getvar --value DEPLOY_DIR_IMAGE 2>/dev/null | tail -1)
+
+if [ -z "$deploy_dir" ] || [ ! -d "$deploy_dir" ]
+then
+   deploy_dir="$proj_dir/build/tmp/deploy/images/zynq-user"
+fi
+
 
 # Check if we need to manual run xilinx-bootbin
-if [ ! -f "$deploy_dir/boot.bin" ]; then
-    echo "boot.bin not found. Running bitbake xilinx-bootbin..."
-    bitbake xilinx-bootbin || die "bitbake xilinx-bootbin returned non-zero. Aborting."
+if [ ! -f "$deploy_dir/boot.bin" ]
+then
+   echo "boot.bin not found. Running bitbake xilinx-bootbin..."
+   bitbake xilinx-bootbin || die "bitbake xilinx-bootbin returned non-zero. Aborting."
 fi
 
 ##############################################################################
@@ -353,67 +414,86 @@ fi
 ##############################################################################
 
 # mkdir custom image dump dir (if not existing)
-mkdir -p $proj_dir/linux
+mkdir -p "$proj_dir/linux" || die "Failed to create linux directory"
+
+# Remove previous outputs to prevent stale files from being packaged
+rm -f "$proj_dir/linux/system.bin" "$proj_dir/linux/BOOT.BIN" "$proj_dir/linux/boot.scr" \
+      "$proj_dir/linux/image.ub"
 
 # Go to deploy image dir
-cd $deploy_dir
+cd "$deploy_dir" || die "Failed to enter deploy directory"
 
 # Copy over the FSBL, U-boot and .bin (for 7series its bin, not bit!) files
-cp -rfL $bitstream7Series        $proj_dir/linux/system.bin
-cp -rfL boot.bin                 $proj_dir/linux/BOOT.BIN
-cp -rfL boot.scr                 $proj_dir/linux/boot.scr
-# For root filesystem on sd-card, copy over the root filesystem
-if [[ $fsRamdisk == false ]]; then
-    cp -rfL petalinux-image-minimal-zynq-user.tar.gz $rootfsDump
+cp -rfL $bitstream7Series $proj_dir/linux/system.bin || die "Failed to copy system.bin"
+cp -rfL boot.bin          $proj_dir/linux/BOOT.BIN   || die "Failed to copy BOOT.BIN"
+cp -rfL boot.scr          $proj_dir/linux/boot.scr   || die "Failed to copy boot.scr"
+# Root filesystem for non-ramdisk (filesystem on SD-card) configurations
+if [[ "$fsRamdisk" == false ]]; then
+   # TODO: Verify that this is indeed how the file name is formatted for generic image names
+   rootfsImage="${image}-zynq-user.tar.gz"
+   cp -rfL "$rootfsImage" "$rootfsDump"  || die "Failed to copy root filesystem: $rootfsImage"
 fi
 
-# In 2025.1 release, the build produced a zImage which we could directly use
+# In 2025.1 release, the build produced a zImage which could directly be used
 # for mkimage below. In 2026.1 only the (previously already present) uImage is
 # produced. uImage has a (legacy) u-boot header, which we do not want here.
-# Thus dumpimage first to get the images contents, the gzip.
+# Thus dumpimage first to get the images contents, the gzip for mkimage.
 # For 2025.1: cp -rfL zImage linux.bin
-dumpimage -T kernel -p 0 -o linux.bin uImage
-gzip -kf linux.bin
-if [[ $fsRamdisk == true ]]; then
-    cp $axi_soc_7000_core/shared/Yocto/image.its ./image.its
+dumpimage -T kernel -p 0 -o linux.bin uImage || die "Failed to extract kernel image from uImage"
+gzip -kf linux.bin || die "Failed to gzip kernel image"
+if [[ $fsRamdisk == true ]]
+then
+   cp $axi_soc_7000_core/shared/Yocto/image.its ./image.its || die "Failed to copy image.its"
 else
-    cp $axi_soc_7000_core/shared/Yocto/image_no-ramdisk.its ./image.its
+   cp $axi_soc_7000_core/shared/Yocto/image_no-ramdisk.its ./image.its || die "Failed to copy image_no-ramdisk.its"
 fi
-mkimage -f image.its $proj_dir/linux/image.ub  > /dev/null
+mkimage -f image.its $proj_dir/linux/image.ub > /dev/null || die "mkimage failed to build image.ub"
 
-# Default file list (.bin, not .bit for 7series!)
+# Default file list
 fileList="linux/system.bin linux/BOOT.BIN linux/boot.scr linux/image.ub"
+# Add the root file system image if this build is a non-ramdisk build
+if [[ $fsRamdisk == false ]]
+then
+   # Copy the rootfs image to the build artifacts output directory to have
+   # everything in one place.
+   cp -L "$rootfsImage" "$proj_dir/linux/rootfs.tar.gz" || die "Failed to copy root filesystem"
+   # Append to files list
+   fileList="$fileList linux/rootfs.tar.gz"
+fi
 
+# Create and append file for static IP setting if used
 if [[ -v SOC_IP_STATIC ]]; then
    # File list with static IP
-   echo $SOC_IP_STATIC>>$proj_dir/linux/ip
+   echo $SOC_IP_STATIC > $proj_dir/linux/ip
    fileList="$fileList linux/ip"
 fi
 
 # Check all files and collect missing ones
 missingFiles=$(
-    for file in $fileList; do
-        [ ! -f "$proj_dir/$file" ] && echo "Missing: $proj_dir/$file"
-    done
+   for file in $fileList; do
+      [ ! -f "$proj_dir/$file" ] && echo "Missing: $proj_dir/$file"
+   done
 )
 
 # If any files were missing, print and exit
 if [ -n "$missingFiles" ]; then
-    echo "$missingFiles"
-    echo "Error: One or more required files are missing. Aborting."
-    exit 1
+   echo "$missingFiles"
+   echo "Error: One or more required files are missing. Aborting."
+   exit 1
 fi
 
 # Dump a compressed tarball of all the required build output files
-cd $proj_dir && tar -czf $imageDump $fileList
+cd $proj_dir || die "Failed to enter project directory"
+tar -czf $imageDump $fileList || die "Failed to write $imageDump"
 
 echo "########################################################################"
 echo "Release File List: $fileList"
 echo "########################################################################"
 echo "linux.tar.gz image path (main partition): $imageDump"
 if [[ $fsRamdisk == false ]]; then
-    echo "########################################################################"
-    echo "rootfs.tar.gz image path (second partition, for non-ramdisk): $rootfsDump"
+   echo "All files for the /boot partition as well as the root filesystem for the"
+   echo "root partition on the SD card (separat tar.gz archive in linux.tar.gz)"
+   echo "are included in linux.tar.gz."
 fi
 echo "########################################################################"
 
